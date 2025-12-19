@@ -1,65 +1,86 @@
-'use strict';
-require('dotenv').config();
-const express     = require('express');
-const bodyParser  = require('body-parser');
-const cors        = require('cors');
-
-const apiRoutes         = require('./routes/api.js');
-const fccTestingRoutes  = require('./routes/fcctesting.js');
-const runner            = require('./test-runner');
+"use strict";
+require("dotenv").config();
+const express = require("express");
+const bodyParser = require("body-parser");
+const cors = require("cors");
+const helmet = require("helmet");
+const { MongoClient } = require("mongodb");
+const apiRoutes = require("./routes/api.js");
+const fccTestingRoutes = require("./routes/fcctesting.js");
+const runner = require("./test-runner");
 
 const app = express();
 
-app.use('/public', express.static(process.cwd() + '/public'));
-
-app.use(cors({origin: '*'})); //For FCC testing purposes only
-
+// Middleware
+app.use("/public", express.static(process.cwd() + "/public"));
+app.use(cors({ origin: "*" }));
 app.use(bodyParser.json());
 app.use(bodyParser.urlencoded({ extended: true }));
 
-//Sample front-end
-app.route('/b/:board/')
-  .get(function (req, res) {
-    res.sendFile(process.cwd() + '/views/board.html');
-  });
-app.route('/b/:board/:threadid')
-  .get(function (req, res) {
-    res.sendFile(process.cwd() + '/views/thread.html');
-  });
+// Helmet + security headers
+app.use(
+  helmet({
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'self'"],
+        frameAncestors: ["'self'"], // Only allow iframes from self
+      },
+    },
+  }),
+);
 
-//Index page (static HTML)
-app.route('/')
-  .get(function (req, res) {
-    res.sendFile(process.cwd() + '/views/index.html');
-  });
+// Additional security headers
+app.use((req, res, next) => {
+  res.setHeader("X-DNS-Prefetch-Control", "off"); // Disable DNS prefetching
+  res.setHeader("Referrer-Policy", "same-origin"); // Referrer only for own pages
+  next();
+});
 
-//For FCC testing purposes
+// Front-end routes
+app
+  .route("/b/:board/")
+  .get((req, res) => res.sendFile(process.cwd() + "/views/board.html"));
+app
+  .route("/b/:board/:threadid")
+  .get((req, res) => res.sendFile(process.cwd() + "/views/thread.html"));
+app
+  .route("/")
+  .get((req, res) => res.sendFile(process.cwd() + "/views/index.html"));
+
+// FCC Testing routes
 fccTestingRoutes(app);
 
-//Routing for API 
-apiRoutes(app);
+// MongoDB connection
+(async function () {
+  try {
+    const client = await MongoClient.connect(process.env.DB); // Must be valid URI in .env
+    const db = client.db();
 
-//404 Not Found Middleware
-app.use(function(req, res, next) {
-  res.status(404)
-    .type('text')
-    .send('Not Found');
-});
+    // API routes
+    apiRoutes(app, db);
 
-//Start our server and tests!
-const listener = app.listen(process.env.PORT || 3000, '0.0.0.0', function () {
-  console.log('Your app is listening on port ' + listener.address().port);
-  if(process.env.NODE_ENV==='test') {
-    console.log('Running Tests...');
-    setTimeout(function () {
-      try {
-        runner.run();
-      } catch(e) {
-        console.log('Tests are not valid:');
-        console.error(e);
+    // 404 middleware
+    app.use((req, res, next) => {
+      res.status(404).type("text").send("Not Found");
+    });
+
+    // Start server and tests
+    const listener = app.listen(process.env.PORT || 3000, () => {
+      console.log("Your app is listening on port " + listener.address().port);
+      if (process.env.NODE_ENV === "test") {
+        console.log("Running Tests...");
+        setTimeout(() => {
+          try {
+            runner.run();
+          } catch (e) {
+            console.error("Tests are not valid:", e);
+          }
+        }, 1500);
       }
-    }, 1500);
-  }
-});
+    });
 
-module.exports = app; //for testing
+    module.exports = listener; // Export listener for chai-http tests
+  } catch (err) {
+    console.error("Database connection failed:", err);
+  }
+})();
